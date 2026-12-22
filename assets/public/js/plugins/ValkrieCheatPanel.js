@@ -10,7 +10,8 @@
  * jumlah total makanan (variabel 48) dihitung ulang setelah perubahan.
  *
  * Build data yang diperiksa: RPG Maker MZ project 1.1.1, System.json dan
- * CommonEvents.json dari aset repo pada 2026-12-22. Ini bukan verifikasi APK.
+ * CommonEvents.json dari aset repo pada 2026-12-22. Material dasar diambil dari
+ * Items.json, kategori ID 2-19; dataItems yang kosong dilewati. Ini bukan verifikasi APK.
  */
 (function() {
     "use strict";
@@ -18,6 +19,7 @@
     const MAX_RESOURCE = 999;
     const ADD_AMOUNT = 10;
     const FRESH_BUCKET_IDS = [44, 52, 53, 54, 55];
+    const MATERIAL_ITEM_IDS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19];
 
     function safeInteger(value, minimum, maximum) {
         const number = Number(value);
@@ -49,6 +51,29 @@
         const current = safeInteger(value, 0, limit);
         const next = Math.min(limit, current + safeInteger(amount, 0, MAX_RESOURCE));
         return { value: next, added: next - current };
+    }
+
+    function addMaterialItems(party, items, itemIds, amount) {
+        if (!party || typeof party.numItems !== "function" ||
+            typeof party.maxItems !== "function" || typeof party.gainItem !== "function") {
+            return { changed: 0, full: 0, unavailable: true };
+        }
+        let changed = 0;
+        let full = 0;
+        for (const itemId of itemIds) {
+            const item = Array.isArray(items) ? items[itemId] : null;
+            if (!item) continue;
+            const before = safeInteger(party.numItems(item), 0, MAX_RESOURCE);
+            const capacity = safeInteger(party.maxItems(item), 0, MAX_RESOURCE);
+            const addition = Math.min(safeInteger(amount, 0, MAX_RESOURCE), capacity - before);
+            if (addition > 0) {
+                party.gainItem(item, addition, false);
+                changed += Math.max(0, safeInteger(party.numItems(item), 0, capacity) - before);
+            } else {
+                full++;
+            }
+        }
+        return { changed: changed, full: full, unavailable: false };
     }
 
     function clampButtonPosition(x, y, buttonWidth, buttonHeight, screenWidth, screenHeight) {
@@ -109,10 +134,19 @@
         setStatus(scene, result.added ? label + " +" + result.added : label + " sudah penuh.");
     }
 
+    function addMaterials(scene) {
+        if (typeof $gameParty === "undefined" || typeof $dataItems === "undefined") {
+            return setStatus(scene, "Aksi ditahan: data inventaris belum siap.");
+        }
+        const result = addMaterialItems($gameParty, $dataItems, MATERIAL_ITEM_IDS, ADD_AMOUNT);
+        if (result.unavailable) return setStatus(scene, "Aksi ditahan: inventaris belum siap.");
+        setStatus(scene, result.changed ? "Bahan crafting +" + result.changed + " total" : "Semua bahan sudah penuh.");
+    }
+
     if (typeof Sprite_Clickable === "undefined" || typeof Scene_Map === "undefined" ||
         typeof Scene_MenuBase === "undefined" || typeof Window_Command === "undefined") {
         if (typeof module !== "undefined" && module.exports) {
-            module.exports = { addFreshFood, addPreservedFood, increaseStat, clampButtonPosition, runPanelAction };
+            module.exports = { addFreshFood, addPreservedFood, increaseStat, addMaterialItems, clampButtonPosition, runPanelAction };
         }
         return;
     }
@@ -206,6 +240,7 @@
         this.addCommand("Makanan awet +10", "preserved");
         this.addCommand("Pulihkan kondisi fisik +10", "physical");
         this.addCommand("Pulihkan kondisi mental +10", "mental");
+        this.addCommand("Semua bahan crafting +10", "materials");
         this.addCommand("Kembali", "back");
     };
 
@@ -227,7 +262,7 @@
         Scene_MenuBase.prototype.create.call(this);
         const width = Math.min(560, Graphics.boxWidth - 24);
         const rowHeight = this.calcWindowHeight(1, true);
-        const commandHeight = this.calcWindowHeight(5, true);
+        const commandHeight = this.calcWindowHeight(6, true);
         const totalHeight = commandHeight + rowHeight * 2;
         const left = Math.floor((Graphics.boxWidth - width) / 2);
         const top = Math.max(4, Math.floor((Graphics.boxHeight - totalHeight) / 2));
@@ -247,6 +282,9 @@
         }.bind(this));
         this._valkrieCommands.setHandler("mental", function() {
             runPanelAction(this, restoreStat.bind(null, this, 18, 17, "Kondisi mental"));
+        }.bind(this));
+        this._valkrieCommands.setHandler("materials", function() {
+            runPanelAction(this, addMaterials.bind(null, this));
         }.bind(this));
         this._valkrieCommands.setHandler("back", this.popScene.bind(this));
         this._valkrieCommands.setHandler("cancel", this.popScene.bind(this));
@@ -280,6 +318,6 @@
     };
 
     if (typeof module !== "undefined" && module.exports) {
-        module.exports = { addFreshFood, addPreservedFood, increaseStat, clampButtonPosition, runPanelAction };
+        module.exports = { addFreshFood, addPreservedFood, increaseStat, addMaterialItems, clampButtonPosition, runPanelAction };
     }
 })();
