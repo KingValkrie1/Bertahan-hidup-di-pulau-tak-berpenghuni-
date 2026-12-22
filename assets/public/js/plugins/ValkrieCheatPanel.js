@@ -4,7 +4,8 @@
  * @author Valkrie
  *
  * @help
- * Panel tombol selalu tersedia di peta. Tiap aksi menambah paling banyak 10.
+ * Tombol panel dapat digeser di peta. Tiap aksi menambah paling banyak 10.
+ * Pilihan tetap aktif setelah aksi selesai; tombol kembali juga menerima cancel.
  * Nilai makanan segar memakai kelompok umur game (variabel 44, 52-55), dan
  * jumlah total makanan (variabel 48) dihitung ulang setelah perubahan.
  *
@@ -48,6 +49,22 @@
         const current = safeInteger(value, 0, limit);
         const next = Math.min(limit, current + safeInteger(amount, 0, MAX_RESOURCE));
         return { value: next, added: next - current };
+    }
+
+    function clampButtonPosition(x, y, buttonWidth, buttonHeight, screenWidth, screenHeight) {
+        const maxX = Math.max(0, safeInteger(screenWidth, 0, 100000) - safeInteger(buttonWidth, 0, 100000));
+        const maxY = Math.max(0, safeInteger(screenHeight, 0, 100000) - safeInteger(buttonHeight, 0, 100000));
+        return {
+            x: safeInteger(x, 0, maxX),
+            y: safeInteger(y, 0, maxY)
+        };
+    }
+
+    function runPanelAction(scene, action) {
+        action();
+        if (scene && scene._valkrieCommands && typeof scene._valkrieCommands.activate === "function") {
+            scene._valkrieCommands.activate();
+        }
     }
 
     function validGameState() {
@@ -95,7 +112,7 @@
     if (typeof Sprite_Clickable === "undefined" || typeof Scene_Map === "undefined" ||
         typeof Scene_MenuBase === "undefined" || typeof Window_Command === "undefined") {
         if (typeof module !== "undefined" && module.exports) {
-            module.exports = { addFreshFood, addPreservedFood, increaseStat };
+            module.exports = { addFreshFood, addPreservedFood, increaseStat, clampButtonPosition, runPanelAction };
         }
         return;
     }
@@ -109,7 +126,58 @@
     Sprite_ValkrieButton.prototype.initialize = function() {
         Sprite_Clickable.prototype.initialize.call(this);
         this.bitmap = new Bitmap(136, 54);
+        this._valkrieDragging = false;
+        this._valkriePressX = 0;
+        this._valkriePressY = 0;
+        this._valkrieStartX = 0;
+        this._valkrieStartY = 0;
         this.redraw();
+    };
+    Sprite_ValkrieButton.prototype.processTouch = function() {
+        if (!this.isClickEnabled()) {
+            this._pressed = false;
+            this._valkrieDragging = false;
+            return;
+        }
+        if (!this._pressed && TouchInput.isTriggered() && this.isBeingTouched()) {
+            this._pressed = true;
+            this._valkrieDragging = false;
+            this._valkriePressX = TouchInput.x;
+            this._valkriePressY = TouchInput.y;
+            this._valkrieStartX = this.x;
+            this._valkrieStartY = this.y;
+        }
+        if (!this._pressed) return;
+        if (TouchInput.isPressed()) {
+            const deltaX = TouchInput.x - this._valkriePressX;
+            const deltaY = TouchInput.y - this._valkriePressY;
+            if (Math.abs(deltaX) + Math.abs(deltaY) >= 8) {
+                this._valkrieDragging = true;
+            }
+            if (this._valkrieDragging) {
+                const position = clampButtonPosition(
+                    this._valkrieStartX + deltaX,
+                    this._valkrieStartY + deltaY,
+                    this.width,
+                    this.height,
+                    Graphics.boxWidth,
+                    Graphics.boxHeight
+                );
+                this.x = position.x;
+                this.y = position.y;
+            }
+        } else if (TouchInput.isReleased()) {
+            const wasDragging = this._valkrieDragging;
+            const shouldClick = !wasDragging && this.isBeingTouched();
+            this._pressed = false;
+            this._valkrieDragging = false;
+            if (wasDragging && typeof $gameSystem !== "undefined" && $gameSystem) {
+                $gameSystem._valkrieButtonX = this.x;
+                $gameSystem._valkrieButtonY = this.y;
+            } else if (shouldClick) {
+                this.onClick();
+            }
+        }
     };
     Sprite_ValkrieButton.prototype.redraw = function() {
         this.bitmap.clear();
@@ -168,11 +236,20 @@
         this._valkrieStatus.drawText("Valkrie", 0, 0, this._valkrieStatus.innerWidth, "center");
         this._valkrieStatus.drawText("Setiap tekan menambah atau memulihkan hingga 10.", 0, rowHeight, this._valkrieStatus.innerWidth, "center");
         this._valkrieCommands = new Window_ValkrieCommands(new Rectangle(left, top + rowHeight * 2, width, commandHeight));
-        this._valkrieCommands.setHandler("fresh", addFresh.bind(null, this));
-        this._valkrieCommands.setHandler("preserved", addPreserved.bind(null, this));
-        this._valkrieCommands.setHandler("physical", restoreStat.bind(null, this, 16, 15, "Kondisi fisik"));
-        this._valkrieCommands.setHandler("mental", restoreStat.bind(null, this, 18, 17, "Kondisi mental"));
+        this._valkrieCommands.setHandler("fresh", function() {
+            runPanelAction(this, addFresh.bind(null, this));
+        }.bind(this));
+        this._valkrieCommands.setHandler("preserved", function() {
+            runPanelAction(this, addPreserved.bind(null, this));
+        }.bind(this));
+        this._valkrieCommands.setHandler("physical", function() {
+            runPanelAction(this, restoreStat.bind(null, this, 16, 15, "Kondisi fisik"));
+        }.bind(this));
+        this._valkrieCommands.setHandler("mental", function() {
+            runPanelAction(this, restoreStat.bind(null, this, 18, 17, "Kondisi mental"));
+        }.bind(this));
         this._valkrieCommands.setHandler("back", this.popScene.bind(this));
+        this._valkrieCommands.setHandler("cancel", this.popScene.bind(this));
         this.addWindow(this._valkrieCommands);
     };
 
@@ -180,8 +257,19 @@
     Scene_Map.prototype.createButtons = function() {
         _Scene_Map_createButtons.call(this);
         this._valkrieButton = new Sprite_ValkrieButton();
-        this._valkrieButton.x = Math.max(4, Graphics.boxWidth - this._valkrieButton.width - 8);
-        this._valkrieButton.y = 8;
+        const savedX = typeof $gameSystem !== "undefined" && $gameSystem ? $gameSystem._valkrieButtonX : NaN;
+        const savedY = typeof $gameSystem !== "undefined" && $gameSystem ? $gameSystem._valkrieButtonY : NaN;
+        const hasSavedPosition = Number.isFinite(Number(savedX)) && Number.isFinite(Number(savedY));
+        const position = clampButtonPosition(
+            hasSavedPosition ? savedX : Graphics.boxWidth - this._valkrieButton.width - 8,
+            hasSavedPosition ? savedY : 8,
+            this._valkrieButton.width,
+            this._valkrieButton.height,
+            Graphics.boxWidth,
+            Graphics.boxHeight
+        );
+        this._valkrieButton.x = position.x;
+        this._valkrieButton.y = position.y;
         this.addWindow(this._valkrieButton);
     };
 
@@ -192,6 +280,6 @@
     };
 
     if (typeof module !== "undefined" && module.exports) {
-        module.exports = { addFreshFood, addPreservedFood, increaseStat };
+        module.exports = { addFreshFood, addPreservedFood, increaseStat, clampButtonPosition, runPanelAction };
     }
 })();
